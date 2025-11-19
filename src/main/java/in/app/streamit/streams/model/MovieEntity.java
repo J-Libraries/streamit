@@ -1,10 +1,13 @@
 package in.app.streamit.streams.model;
 
 
+import in.app.streamit.catalog.genres.model.GenreEntity;
 import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.Set;
 
 @Entity
 @Table(name = "movies")
@@ -29,4 +32,10 @@ public class MovieEntity {
 
     @Column
     private Instant createdAt;
+
+
+    @ManyToMany
+    @JoinTable(name = "movie_genres", joinColumns = @JoinColumn(name = "movie_id"), inverseJoinColumns = @JoinColumn(name = "genre_id"))
+    @Builder.Default
+    private Set<GenreEntity> genres = new HashSet<>();
 }

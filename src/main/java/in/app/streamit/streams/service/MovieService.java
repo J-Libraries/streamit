@@ -1,6 +1,8 @@
 package in.app.streamit.streams.service;
 
 
+import in.app.streamit.catalog.genres.model.GenreEntity;
+import in.app.streamit.catalog.genres.repo.GenreRepository;
 import in.app.streamit.streams.model.MovieEntity;
 import in.app.streamit.streams.repo.MovieRepository;
 import lombok.RequiredArgsConstructor;
@@ -15,8 +17,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class MovieService {
 
-    @Autowired
     private final MovieRepository movieRepository;
+    private final GenreRepository genreRepository;
 
     @Transactional
     public MovieEntity createMovie(String title, String description,  String storedFileName){
@@ -38,5 +40,27 @@ public class MovieService {
     public MovieEntity getMovie(long id){
         return movieRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Movie not found: " + id));
+    }
+
+    @Transactional
+    public MovieEntity addGenreToMovie(Long movieId, Long genreId){
+        MovieEntity movie = getMovie(movieId);
+        GenreEntity genre = genreRepository.findById(genreId)
+                .orElseThrow(() -> new IllegalArgumentException("Genre Not Found"));
+        movie.getGenres().add(genre);
+        return movieRepository.save(movie);
+    }
+
+    @Transactional(readOnly = true)
+    public List<MovieEntity> getMovieByGenreName(String genreName){
+        return movieRepository
+                .findAll()
+                .stream()
+                .filter(movie ->
+                        movie
+                        .getGenres()
+                        .stream()
+                        .anyMatch(g -> g.getName().equalsIgnoreCase(genreName)))
+                .toList();
     }
 }

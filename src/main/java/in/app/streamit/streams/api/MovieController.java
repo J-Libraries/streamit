@@ -81,14 +81,31 @@ public class MovieController {
     }
 
     @GetMapping
-    public List<MovieResponse> listMovies(){
-        return movieService.getAllMovies().stream().map(movie -> MovieResponse.from(movie, httpBaseUrl)).toList();
+    public List<MovieResponse> listMovies(@RequestParam(name = "genre", required = false) String genreName){
+        List<MovieEntity> movies;
+        if(genreName == null || genreName.isBlank())
+        {
+            movies = movieService.getAllMovies();
+        }
+        else{
+            movies = movieService.getMovieByGenreName(genreName);
+        }
+
+        return movies.stream().map(m -> MovieResponse.from(m, httpBaseUrl)).toList();
     }
 
     @GetMapping("/{id}")
     public MovieResponse getMovie(@PathVariable Long id){
         MovieEntity movieEntity = movieService.getMovie(id);
         return MovieResponse.from(movieEntity, httpBaseUrl);
+    }
+
+    @PostMapping("/{movieId}/genres/{genreId}")
+    public Mono<MovieResponse> addGenreToMovie(@PathVariable Long movieId, @PathVariable Long genreId){
+        return Mono.fromCallable(() -> {
+            MovieEntity movie = movieService.addGenreToMovie(movieId, genreId);
+            return MovieResponse.from(movie, httpBaseUrl);
+        });
     }
 
     @GetMapping("/{id}/stream")
