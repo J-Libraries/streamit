@@ -8,17 +8,27 @@ import in.app.streamit.streams.service.MovieService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.io.FileSystemResource;
-import org.springframework.core.io.Resource;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.web.bind.annotation.*;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.FluxSink;
+import reactor.core.scheduler.Schedulers;
 
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.Arrays;
 
 @RestController
 @RequestMapping("/api/v1/movies")
@@ -41,22 +51,22 @@ public class MovieController {
             @RequestPart("title") String title,
             @RequestPart(value = "description", required = false) String description,
             @RequestPart("file") FilePart filePart
-            ){
+    ){
         return Mono.fromCallable(() -> {
-           Path baseDir = Paths.get(videosBasePath).toAbsolutePath().normalize();
-           if(Files.notExists(baseDir)){
-               Files.createDirectories(baseDir);
-           }
-           String originalFileName = filePart.filename();
-           String ext = "";
-           int idx = originalFileName.lastIndexOf(".");
-           if(idx != -1){
-               ext = originalFileName.substring(idx);
-           }
-           String storedFileName = UUID.randomUUID()+ext;
-           Path destination = baseDir.resolve(storedFileName);
+            Path baseDir = Paths.get(videosBasePath).toAbsolutePath().normalize();
+            if(Files.notExists(baseDir)){
+                Files.createDirectories(baseDir);
+            }
+            String originalFileName = filePart.filename();
+            String ext = "";
+            int idx = originalFileName.lastIndexOf(".");
+            if(idx != -1){
+                ext = originalFileName.substring(idx);
+            }
+            String storedFileName = UUID.randomUUID()+ext;
+            Path destination = baseDir.resolve(storedFileName);
 
-           log.info("Storing uploaded movie '{}' as {}", title, destination);
+            log.info("Storing uploaded movie '{}' as {}", title, destination);
 
             return new Object[] { destination, storedFileName };
 
@@ -107,12 +117,102 @@ public class MovieController {
     }
 
     @GetMapping(value = "/{id}/stream", produces = "video/mp4")
-    public Mono<Resource> streamMovie(@PathVariable long id){
+    public Mono<ResponseEntity<Flux<DataBuffer>>> streamMovie(
+            @PathVariable long id,
+            @RequestHeader(value = "Range", required = false) String rangeHeader) {
+
         return Mono.fromCallable(() -> {
+            log.info("/movies/{}/stream requested, Range={}", id, rangeHeader);
             MovieEntity movieEntity = movieService.getMovie(id);
             Path baseDir = Paths.get(videosBasePath).toAbsolutePath().normalize();
             Path path = baseDir.resolve(movieEntity.getStoredFileName()).normalize();
-            return new FileSystemResource(path.toFile());
-        });
+
+            long fileSize = Files.size(path);
+            long start = 0;
+            long end = fileSize - 1;
+
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                String rangeValue = rangeHeader.substring("bytes=".length());
+                String[] parts = rangeValue.split("-", 2);
+                try {
+                    if (!parts[0].isBlank()) start = Long.parseLong(parts[0]);
+                    if (parts.length > 1 && !parts[1].isBlank()) end = Long.parseLong(parts[1]);
+                } catch (NumberFormatException ignored) {
+                    start = 0;
+                    end = fileSize - 1;
+                }
+                if (start < 0) start = 0;
+                if (end >= fileSize) end = fileSize - 1;
+                if (start > end) {
+                    start = 0;
+                    end = fileSize - 1;
+                }
+            }
+
+            log.info("Streaming movie id={} file={} fileSize={} start={} end={}", id, path.getFileName(), fileSize, start, end);
+
+            long contentLength = end - start + 1;
+
+            DefaultDataBufferFactory bufferFactory = new DefaultDataBufferFactory();
+
+            long finalStart = start;
+            Flux<DataBuffer> body = Flux.create((FluxSink<DataBuffer> sink) -> {
+                FileInputStream fis = null;
+                try {
+                    fis = new FileInputStream(path.toFile());
+                    long toSkip = finalStart;
+                    while (toSkip > 0) {
+                        long skipped = fis.skip(toSkip);
+                        if (skipped <= 0) break;
+                        toSkip -= skipped;
+                    }
+
+                    AtomicLong remaining = new AtomicLong(contentLength);
+                    byte[] buffer = new byte[4096];
+
+                    // on cancel/terminate close the stream
+                    FileInputStream finalFis = fis;
+                    sink.onCancel(() -> {
+                        try { if (finalFis != null) finalFis.close(); } catch (IOException ignored) {}
+                    });
+                    sink.onDispose(() -> {
+                        try { if (finalFis != null) finalFis.close(); } catch (IOException ignored) {}
+                    });
+
+                    while (remaining.get() > 0) {
+                        int toRead = (int) Math.min(buffer.length, remaining.get());
+                        int r = fis.read(buffer, 0, toRead);
+                        if (r == -1) break;
+                        // copy read bytes into a fresh array to avoid reuse corruption
+                        byte[] chunk = (r == buffer.length) ? buffer.clone() : Arrays.copyOf(buffer, r);
+                        DataBuffer db = bufferFactory.wrap(chunk);
+                        sink.next(db);
+                        remaining.addAndGet(-r);
+                    }
+                    sink.complete();
+                } catch (IOException e) {
+                    sink.error(e);
+                } finally {
+                    try { if (fis != null) fis.close(); } catch (IOException ignored) {}
+                }
+            }, FluxSink.OverflowStrategy.BUFFER)
+                    .subscribeOn(Schedulers.boundedElastic());
+
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(org.springframework.http.MediaType.valueOf("video/mp4"));
+            headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
+            headers.setContentLength(contentLength);
+
+            HttpStatus status = HttpStatus.OK;
+            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                headers.set(HttpHeaders.CONTENT_RANGE, String.format("bytes %d-%d/%d", start, end, fileSize));
+                status = HttpStatus.PARTIAL_CONTENT;
+            }
+
+            log.info("Returning response status={} contentLength={}", status, contentLength);
+
+            return ResponseEntity.status(status).headers(headers).body(body);
+        }).subscribeOn(Schedulers.boundedElastic());
     }
+
 }
