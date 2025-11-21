@@ -22,7 +22,7 @@ public class AuthTokenEntity {
     @Column(nullable = false, unique = true, length = 200)
     private String token;
 
-    @ManyToOne(fetch = FetchType.LAZY)
+    @ManyToOne(fetch = FetchType.EAGER)
     @JoinColumn(name = "user_id", nullable = false)
     private UserEntity user;
 

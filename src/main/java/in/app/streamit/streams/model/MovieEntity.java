@@ -34,7 +34,7 @@ public class MovieEntity {
     private Instant createdAt;
 
 
-    @ManyToMany
+    @ManyToMany(fetch = FetchType.EAGER)
     @JoinTable(name = "movie_genres", joinColumns = @JoinColumn(name = "movie_id"), inverseJoinColumns = @JoinColumn(name = "genre_id"))
     @Builder.Default
     private Set<GenreEntity> genres = new HashSet<>();

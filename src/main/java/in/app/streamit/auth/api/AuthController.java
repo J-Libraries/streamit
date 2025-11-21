@@ -18,6 +18,7 @@ import java.util.Optional;
 @RequestMapping("/api/v1/auth/")
 @RequiredArgsConstructor
 @Slf4j
+@CrossOrigin("*")
 public class AuthController {
 
     private final AuthService authService;

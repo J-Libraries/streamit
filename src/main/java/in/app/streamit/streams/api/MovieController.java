@@ -10,8 +10,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
-import org.springframework.core.io.support.ResourceRegion;
-import org.springframework.http.*;
 import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Mono;
@@ -108,44 +106,13 @@ public class MovieController {
         });
     }
 
-    @GetMapping("/{id}/stream")
-    public Mono<ResponseEntity<ResourceRegion>> streamMovie(@PathVariable long id, @RequestHeader HttpHeaders headers){
-        return Mono.fromSupplier(() -> {
+    @GetMapping(value = "/{id}/stream", produces = "video/mp4")
+    public Mono<Resource> streamMovie(@PathVariable long id){
+        return Mono.fromCallable(() -> {
             MovieEntity movieEntity = movieService.getMovie(id);
             Path baseDir = Paths.get(videosBasePath).toAbsolutePath().normalize();
             Path path = baseDir.resolve(movieEntity.getStoredFileName()).normalize();
-            log.info("Streaming movie {} from path {}", movieEntity.getTitle(), path);
-            FileSystemResource resource = new FileSystemResource(path.toFile());
-            if(!resource.exists()){
-                return ResponseEntity.notFound().build();
-            }
-            long contentLength;
-            try {
-                contentLength = resource.contentLength();
-            } catch (Exception e) {
-                log.error("Failed to get content length for {}", path, e);
-                return ResponseEntity.internalServerError().build();
-            }
-
-            MediaType mediaType = MediaTypeFactory.getMediaType(resource).orElse(MediaType.APPLICATION_OCTET_STREAM);
-            List<HttpRange> ranges = headers.getRange();
-            if(ranges.isEmpty()){
-                ResourceRegion region = new ResourceRegion(resource, 0, contentLength);
-                return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                        .contentType(mediaType)
-                        .contentLength(contentLength)
-                        .body(region);
-            }
-            HttpRange range = ranges.get(0);
-            long start = range.getRangeStart(contentLength);
-            long end = range.getRangeEnd(contentLength);
-            long rangeLength = end-start+1;
-
-            ResourceRegion videoRegion = new ResourceRegion(resource, start, rangeLength);
-            return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
-                    .contentType(mediaType)
-                    .contentLength(videoRegion.getCount())
-                    .body(videoRegion);
+            return new FileSystemResource(path.toFile());
         });
     }
 }
