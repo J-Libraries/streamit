@@ -1,10 +1,16 @@
 package in.app.streamit.streams.api;
 
 
+import in.app.streamit.auth.model.UserEntity;
+import in.app.streamit.auth.service.AuthService;
+import in.app.streamit.auth.utils.AuthUtils;
+import in.app.streamit.storage.StoredVideo;
+import in.app.streamit.storage.VideoStorageService;
 import in.app.streamit.streams.model.MovieEntity;
 import in.app.streamit.streams.model.dto.CreateMovieRequest;
 import in.app.streamit.streams.model.dto.MovieResponse;
 import in.app.streamit.streams.service.MovieService;
+import in.app.streamit.user.history.service.WatchHistoryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,8 +44,11 @@ import java.util.Arrays;
 public class MovieController {
 
     private final MovieService movieService;
+    private final AuthUtils authUtils;
+    private final WatchHistoryService watchHistoryService;
+    private final VideoStorageService videoStorageService;
 
-    @Value("${streamit.http.base-url:http://localhost:8080}")
+    @Value("${streamit.http.base-url}")
     private String httpBaseUrl;
 
     @Value("${streamit.videos.base-path:videos}")
@@ -52,33 +61,11 @@ public class MovieController {
             @RequestPart(value = "description", required = false) String description,
             @RequestPart("file") FilePart filePart
     ){
-        return Mono.fromCallable(() -> {
-            Path baseDir = Paths.get(videosBasePath).toAbsolutePath().normalize();
-            if(Files.notExists(baseDir)){
-                Files.createDirectories(baseDir);
-            }
-            String originalFileName = filePart.filename();
-            String ext = "";
-            int idx = originalFileName.lastIndexOf(".");
-            if(idx != -1){
-                ext = originalFileName.substring(idx);
-            }
-            String storedFileName = UUID.randomUUID()+ext;
-            Path destination = baseDir.resolve(storedFileName);
-
-            log.info("Storing uploaded movie '{}' as {}", title, destination);
-
-            return new Object[] { destination, storedFileName };
-
-        }).flatMap(obj -> {
-            Path destination = (Path) obj[0];
-            String storedFilePath = (String) obj[1];
-            return filePart.transferTo(destination)
-                    .then(Mono.fromCallable(() -> {
-                        MovieEntity movieEntity = movieService.createMovie(title, description, storedFilePath);
-                        return MovieResponse.from(movieEntity, httpBaseUrl);
-                    }));
-        });
+        return videoStorageService.storeVideo(filePart)
+                .map(storedFileName -> {
+                    MovieEntity movie = movieService.createMovie(title, description, storedFileName);
+                    return MovieResponse.from(movie, httpBaseUrl);
+                });
     }
 
 
@@ -119,9 +106,28 @@ public class MovieController {
     @GetMapping(value = "/{id}/stream", produces = "video/mp4")
     public Mono<ResponseEntity<Flux<DataBuffer>>> streamMovie(
             @PathVariable long id,
-            @RequestHeader(value = "Range", required = false) String rangeHeader) {
+            @RequestHeader(value = "Range", required = false) String rangeHeader,
+            @RequestHeader(value = "Authorization", required = false) String authHeader) {
 
         return Mono.fromCallable(() -> {
+            if (authHeader != null && authHeader.startsWith("Bearer"))
+            {
+                try{
+                    UserEntity user = authUtils.requireUser(authHeader);
+                    try{
+                        watchHistoryService.logWatch(user, id, 0L);
+                    }catch (Exception e){
+                        log.warn("Failed to log watch history for user {} and movie {}: {}",
+                                user.getId(), id, e.getMessage());
+                    }
+                }catch (Exception e){
+                    log.warn("Ignoring invalid auth header for streaming history: {}", e.getMessage());
+                }
+            }
+
+
+
+
             log.info("/movies/{}/stream requested, Range={}", id, rangeHeader);
             MovieEntity movieEntity = movieService.getMovie(id);
             Path baseDir = Paths.get(videosBasePath).toAbsolutePath().normalize();
@@ -215,4 +221,7 @@ public class MovieController {
         }).subscribeOn(Schedulers.boundedElastic());
     }
 
+    private ResponseEntity<Flux<DataBuffer>> buildRangeRegion(StoredVideo storedVideo, HttpHeaders httpHeaders){
+
+    }
 }
